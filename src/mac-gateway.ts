@@ -9,6 +9,7 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { defaultDesktopAuthDirs, WorkBuddyCredentialStore } from './auth.ts'
+import { startAutoCheckin, type AutoCheckinRegion } from './auto-checkin.ts'
 import { WorkBuddyCatalog } from './catalog.ts'
 import { createWorkBuddyShim } from './shim.ts'
 import { WorkBuddyUpstreamClient, type WorkBuddyRegion } from './upstream.ts'
@@ -26,6 +27,7 @@ await mkdir(appSupport, { recursive: true, mode: 0o700 })
 
 const client = new WorkBuddyUpstreamClient(message => console.error(`[gateway] ${message}`))
 const running: Array<Awaited<ReturnType<typeof createWorkBuddyShim>>> = []
+const checkinRegions: AutoCheckinRegion[] = []
 const endpointRows: Array<{
   region: WorkBuddyRegion
   baseUrl: string
@@ -49,6 +51,7 @@ for (const region of regions) {
   const catalog = new WorkBuddyCatalog(region)
   const accounts = await store.accounts().catch(() => [])
   catalog.setRegionUsable(accounts.length > 0)
+  if (accounts.length > 0) checkinRegions.push({ region, store })
 
   const roster = new Map<string, Awaited<ReturnType<typeof client.fetchModels>>[number]>()
   for (const account of accounts) {
@@ -88,6 +91,16 @@ for (const region of regions) {
   })
 }
 
+// Automatic daily check-in: claims each account's daily credit reward within
+// ~30 minutes of the Shanghai day rolling over (or at first launch). Logs to
+// stderr only; set WORKBUDDY_AUTO_CHECKIN=0 to disable.
+const autoCheckin = startAutoCheckin({
+  client,
+  regions: checkinRegions,
+  statePath: join(appSupport, 'checkin-state.json'),
+  log: (...values) => console.error('[gateway:checkin]', ...values),
+})
+
 // The app consumes this single line from the child process pipe; credentials
 // and local endpoint details are never written to a log or a status file.
 process.stdout.write(`${JSON.stringify({ kind: 'ready', endpoints: endpointRows })}\n`)
@@ -96,6 +109,7 @@ let stopping = false
 const stop = async (): Promise<void> => {
   if (stopping) return
   stopping = true
+  autoCheckin.stop()
   await Promise.all(running.map(shim => shim.close()))
   process.exit(0)
 }
