@@ -33,6 +33,25 @@ struct WorkBuddyModelBridgeApp: App {
 @MainActor
 private final class WorkBuddyModelBridgeAppDelegate: NSObject, NSApplicationDelegate {
     var stopGateway: (() -> Void)?
+    private var signalSources: [DispatchSourceSignal] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Normal quit goes through applicationWillTerminate, but a bare
+        // SIGTERM/SIGINT (launchd, `kill`, Ctrl-C in a dev terminal) bypasses
+        // it and used to orphan the node gateway child with the ports held.
+        // Dispatch signal sources run the handler on the main queue, so
+        // calling the gateway teardown from here is safe.
+        for sig in [SIGTERM, SIGINT, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in
+                self?.stopGateway?()
+                exit(0)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         stopGateway?()

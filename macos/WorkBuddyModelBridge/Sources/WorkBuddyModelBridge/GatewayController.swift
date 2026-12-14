@@ -13,6 +13,12 @@ struct GatewayEndpoint: Decodable, Identifiable {
 
     var id: String { region }
     var displayRegion: String { region == "cn" ? "国内版" : "国际版" }
+
+    /// The base URL as custom-provider settings in OpenAI-compatible tools
+    /// expect it: including the `/v1` prefix. The gateway itself answers on
+    /// the bare port, but every harness field called "Base URL" wants the
+    /// versioned root, so the UI never shows the bare port.
+    var openaiBaseUrl: String { baseUrl.hasSuffix("/v1") ? baseUrl : baseUrl + "/v1" }
 }
 
 struct GatewayModel: Decodable, Identifiable {
@@ -110,7 +116,26 @@ final class GatewayController: ObservableObject {
             endpoints = []
             return
         }
+        // Ask the gateway to close, then WAIT for it. Returning immediately
+        // let the app exit before the node child finished — and when the app
+        // was killed outright (SIGTERM to the bundle process, no
+        // applicationWillTerminate) the child was never signalled at all and
+        // stayed behind holding ports 15971/15972. Waiting here makes a
+        // normal quit race-free; the signal handlers in the app delegate
+        // route hard kills through this same path.
+        let exited = DispatchSemaphore(value: 0)
+        let waiter = process.terminationHandler
+        process.terminationHandler = { child in
+            waiter?(child)
+            exited.signal()
+        }
         process.terminate()
+        _ = exited.wait(timeout: .now() + 5)
+        if process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+            _ = exited.wait(timeout: .now() + 2)
+        }
+        process.terminationHandler = waiter
         self.process = nil
         state = .stopped
         endpoints = []

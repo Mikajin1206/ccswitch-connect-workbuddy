@@ -4,6 +4,7 @@ struct ContentView: View {
     @ObservedObject var gateway: GatewayController
     @State private var selectedSection = "概览"
     @State private var revealKey = false
+    @State private var copied: String?
 
     private let sections = ["概览", "模型服务", "接入说明"]
 
@@ -72,7 +73,7 @@ struct ContentView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(selectedSection).font(.system(size: 28, weight: .bold, design: .rounded))
-            Text("将 WorkBuddy 订阅模型接入 Claude 的本地模型路由。任务和工具仍由 Claude harness 执行。")
+            Text("将 WorkBuddy 订阅模型接入本地 OpenAI 兼容网关，供 Claude harness 及任意 OpenAI 接口工具调用。任务和工具仍由调用方 harness 执行。")
                 .font(.system(size: 13)).foregroundStyle(.secondary)
         }
     }
@@ -158,10 +159,10 @@ struct ContentView: View {
 
     private var instructions: some View {
         VStack(alignment: .leading, spacing: 16) {
-            instruction(number: "01", title: "添加自定义 provider", text: "在 CCSwitch 的 Claude Code 或 Claude Desktop 配置中添加一个自定义供应商。")
-            instruction(number: "02", title: "选择 OpenAI Chat Completions", text: "将上游协议设为 OpenAI Chat Completions；CCSwitch 负责把 Claude Messages 请求转换为 WorkBuddy 网关可接收的格式。")
-            instruction(number: "03", title: "填写本区域端点和访问密钥", text: "端点与 API Key 可在“概览”页复制。国内版和国际版是两个独立 provider。")
-            instruction(number: "04", title: "保持本地网关运行", text: "Claude Code / Claude Desktop → CCSwitch 本地路由 → WorkBuddy Model Bridge → WorkBuddy。关闭主窗口后 App 会留在菜单栏继续服务；退出 App 后本地端点停止。")
+            instruction(number: "01", title: "添加自定义模型 / Provider", text: "在任意支持 OpenAI 兼容接口的工具（CCSwitch、Aider、Open WebUI、LiteLLM 等）中添加一个自定义 provider。")
+            instruction(number: "02", title: "接入协议选 OpenAI Chat Completions", text: "协议选择 OpenAI Chat Completions；CCSwitch 会把 Claude Messages 请求转换为 WorkBuddy 网关可接收的格式，其他工具则直接使用其内置的 OpenAI 模式。")
+            instruction(number: "03", title: "粘贴 Base URL 与 API Key", text: "Base URL 已包含 /v1 前缀，在“概览”页点“复制地址”和“复制密钥”后直接粘贴即可。国内版和国际版是两个独立 provider。")
+            instruction(number: "04", title: "保持本地网关运行", text: "本机工具直连 127.0.0.1；其他机器上的工具需先做端口转发（如 ssh -L）。关闭主窗口后 App 会留在菜单栏继续服务；退出 App 后本地端点停止。")
             Text("这个接入使用 WorkBuddy 订阅额度；Claude 负责工具循环、文件操作和任务执行。Anthropic 不保证对非 Claude 上游模型的网关兼容。")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -215,23 +216,46 @@ struct ContentView: View {
                         .font(.system(size: 11)).foregroundStyle(endpoint.signedIn ? .green : .secondary)
                 }
                 Spacer()
-                Button { gateway.copy(endpoint.baseUrl) } label: { Label("复制地址", systemImage: "doc.on.doc") }
+                copyButton(value: endpoint.openaiBaseUrl, marker: "\(endpoint.region):url", title: "复制地址", icon: "doc.on.doc")
                     .buttonStyle(.bordered)
                     .disabled(!gateway.isRunning)
             }
-            LabeledValue(label: "Base URL", value: endpoint.baseUrl)
-            LabeledValue(label: "API Key", value: revealKey ? endpoint.apiKey : String(repeating: "•", count: 20))
+            LabeledValue(label: "Base URL", value: endpoint.openaiBaseUrl) {
+                copyButton(value: endpoint.openaiBaseUrl, marker: "\(endpoint.region):url", title: "复制地址", icon: "doc.on.doc")
+            }
+            LabeledValue(label: "API Key", value: revealKey ? endpoint.apiKey : String(repeating: "•", count: 20)) {
+                copyButton(value: endpoint.apiKey, marker: "\(endpoint.region):key", title: "复制密钥", icon: "key.horizontal")
+            }
             HStack {
                 Button(revealKey ? "隐藏密钥" : "显示密钥") { revealKey.toggle() }.buttonStyle(.plain)
-                Button { gateway.copy(endpoint.apiKey) } label: { Label("复制密钥", systemImage: "key.horizontal") }.buttonStyle(.plain)
                 Spacer()
                 Text("协议：OpenAI Chat Completions").font(.system(size: 10)).foregroundStyle(.tertiary)
             }
             .font(.system(size: 11))
             .disabled(!gateway.isRunning)
+            Text("Base URL（含 /v1）与 API Key 可直接填入任意 OpenAI 兼容客户端的自定义模型设置；本机以外的机器需先做端口转发。")
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(18)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func copyButton(value: String, marker: String, title: String, icon: String) -> some View {
+        Button {
+            gateway.copy(value)
+            copied = marker
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                if copied == marker { copied = nil }
+            }
+        } label: {
+            if copied == marker {
+                Label("已复制", systemImage: "checkmark")
+            } else {
+                Label(title, systemImage: icon)
+            }
+        }
+        .font(.system(size: 11))
     }
 
     private func instruction(number: String, title: String, text: String) -> some View {
@@ -255,15 +279,23 @@ struct ContentView: View {
     }
 }
 
-private struct LabeledValue: View {
+private struct LabeledValue<Trailing: View>: View {
     let label: String
     let value: String
+    let trailing: () -> Trailing
+
+    init(label: String, value: String, @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.label = label
+        self.value = value
+        self.trailing = trailing
+    }
 
     var body: some View {
         HStack(spacing: 12) {
             Text(label).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).frame(width: 55, alignment: .leading)
             Text(value).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(1)
             Spacer(minLength: 0)
+            trailing()
         }
     }
 }
