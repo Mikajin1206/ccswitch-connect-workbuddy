@@ -674,8 +674,10 @@ const OPENHARMONY_USER_HOME = '/storage/Users/currentUser'
  *
  * Windows and Linux prefer the OS-issued env location and fall back to the
  * home-derived convention when it is unset, so a redirected profile (OneDrive
- * folder backup, enterprise policy) still resolves. macOS has no equivalent
- * env variable; the single Application Support path is used as-is.
+ * folder backup, enterprise policy) still resolves. On macOS, domestic
+ * WorkBuddy 5.14.2 stores the live sign-in under `~/.workbuddy/auth`; the
+ * older CodeBuddyExtension Application Support directory is still scanned as
+ * a compatibility fallback.
  *
  * 鸿蒙（issue #190）没有 `homedir()` 可用——它返回应用沙箱，所以那条分支用
  * 系统固定挂载点。Linux 会同时看 XDG 的 data 与 config 两套目录。
@@ -689,7 +691,10 @@ export function defaultDesktopAuthDirs(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   if (platform === 'darwin') {
-    return [join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
+    return [
+      join(home, '.workbuddy', 'auth'),
+      join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+    ]
   }
   if (platform === 'win32') {
     const local = nonEmptyEnv(env['LOCALAPPDATA']) ?? join(home, 'AppData', 'Local')
